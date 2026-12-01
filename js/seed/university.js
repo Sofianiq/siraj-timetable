@@ -188,9 +188,10 @@ export function universityImportPlan(data, uid, { replace = false } = {}) {
       const patch = {};
       if (code && !r.code) patch.code = code;
       if (building && !r.building) patch.building = building;
-      // القاعات المرمّزة: الكلية المالكة حسب الترميز الرسمي (لكل كلية قاعاتها). غير المرمّزة: تُكمَّل الكلية إن كانت فارغة فقط
+      // القاعات المرمّزة: الكلية المالكة حسب الترميز الرسمي (لكل كلية قاعاتها) عند ترميزها أول مرة؛ بعدها يبقى ما يغيّره المستخدم
+      // (مثل نقل قاعة إلى كلية أخرى). غير المرمّزة: تُكمَّل الكلية إن كانت فارغة فقط
       const owner = (college && collegeId[college]) || null;
-      if (code && owner && r.collegeId !== owner) patch.collegeId = owner;
+      if (code && owner && r.collegeId !== owner && (!r.code || !r.collegeId)) patch.collegeId = owner;
       else if (!r.collegeId && owner) patch.collegeId = owner;
       if (code && r.active === false) patch.active = true;
       if (Object.keys(patch).length) { ops.push({ op: 'update', col: 'rooms', id: r.id, data: patch }); report.updated.rooms++; }
@@ -228,6 +229,18 @@ export function universityImportPlan(data, uid, { replace = false } = {}) {
     return departments.find((d) => d.collegeId === cid && d.general)?.id || departments.find((d) => d.collegeId === cid)?.id;
   };
   const teacherId = {};
+  // أستاذ غير موجود في النظام يُضاف فقط حين تحتاجه محاضرة ستُكتب أو مادة جديدة، فمن حذفه المستخدم لا يعود بلا حاجة
+  const pendingTeacher = {};
+  const useTeacher = (key) => {
+    const p = pendingTeacher[key];
+    if (p && !p.done) {
+      p.done = true;
+      ops.push({ op: 'set', col: 'teachers', id: p.id, data: p.data });
+      report.created.teachers++;
+      if (p.similar) report.similarTeachers.push(p.similar);
+    }
+    return teacherId[key] || null;
+  };
   for (const [key, name, college, dept, shared, cross] of TEACHERS) {
     const cid = collegeId[college];
     if (!cid) continue;
@@ -247,12 +260,13 @@ export function universityImportPlan(data, uid, { replace = false } = {}) {
     } else {
       const id = uid();
       const home = (dept && deptId[`${college}/${dept}`]) || generalDept(college);
-      ops.push({ op: 'set', col: 'teachers', id, data: { name, title: titleOf(name), deptId: home, availability: {}, sharedColleges: sharedIds.filter((c) => c !== cid) } });
-      teacherId[key] = id;
-      report.created.teachers++;
       // تشابه أسماء مع كادر كلية أخرى: يُعرض للمراجعة ولا يُدمج تلقائياً
       const other = existingTeachers.filter((x) => !collegesOf(x).includes(cid) && normPerson(x.name) === normPerson(name));
-      if (other.length) report.similarTeachers.push({ name, college: COLLEGES.find((c) => c.key === college).name, other: other.map((x) => x.name) });
+      pendingTeacher[key] = {
+        id, data: { name, title: titleOf(name), deptId: home, availability: {}, sharedColleges: sharedIds.filter((c) => c !== cid) },
+        similar: other.length ? { name, college: COLLEGES.find((c) => c.key === college).name, other: other.map((x) => x.name) } : null,
+      };
+      teacherId[key] = id;
     }
   }
 
@@ -260,6 +274,8 @@ export function universityImportPlan(data, uid, { replace = false } = {}) {
   const subjectId = {};
   const existingSubjects = data.subjects || [];
   const usedSubj = new Set();
+  const patchedSubj = new Set();
+  const subjTeacherLater = [];   // أستاذ مادة موجودة لم يُضف بعد: يُكمَّل بعد المحاضرات إن أُضيف
   for (const [path, level, name, th, pr, online, tt, pt, opts = {}] of SUBJECTS) {
     const did = deptId[path];
     if (!did) continue;
@@ -270,17 +286,20 @@ export function universityImportPlan(data, uid, { replace = false } = {}) {
       if (best) [s] = best;
     }
     const official = { theoryHours: th, practicalHours: pr, onlineHours: online || 0 };
-    const tids = { theoryTeacherId: teacherId[tt] || null, practicalTeacherId: teacherId[pt] || null };
+    // مادة موجودة: يُكمَّل أستاذها من الموجودين فقط؛ مادة جديدة: يُضاف أستاذها إن لزم
+    const present = (k) => (pendingTeacher[k] && !pendingTeacher[k].done ? null : teacherId[k] || null);
+    const tids = s ? { theoryTeacherId: present(tt), practicalTeacherId: present(pt) } : { theoryTeacherId: useTeacher(tt), practicalTeacherId: useTeacher(pt) };
     if (s) {
       usedSubj.add(s.id);
       const patch = {};
       for (const [k, v] of Object.entries(official)) if ((s[k] ?? 0) !== v) patch[k] = v;
       for (const [k, v] of Object.entries(tids)) if (v && !s[k]) patch[k] = v;
+      for (const [k, key] of [['theoryTeacherId', tt], ['practicalTeacherId', pt]]) if (!tids[k] && pendingTeacher[key] && !s[k]) subjTeacherLater.push({ id: s.id, k, key });
       if (s.needsReview) patch.needsReview = false;
       // hall: العملي في قاعة دراسية؛ separate: نظري كل شعبة وحده (المجموعتان A وB)
       if (opts.hall && !s.practicalInHall) patch.practicalInHall = true;
       if (opts.separate && s.combineTheory !== false) patch.combineTheory = false;
-      if (Object.keys(patch).length) { ops.push({ op: 'update', col: 'subjects', id: s.id, data: patch }); report.updated.subjects++; }
+      if (Object.keys(patch).length) { ops.push({ op: 'update', col: 'subjects', id: s.id, data: patch }); report.updated.subjects++; patchedSubj.add(s.id); }
       subjectId[`${path}|${level}|${name}`] = s.id;
     } else {
       const id = uid();
@@ -319,7 +338,7 @@ export function universityImportPlan(data, uid, { replace = false } = {}) {
     };
     const old = existingIds.has(id) ? sessions.find((x) => x.id === id) : null;
     const edited = !!(old?.importSig && importSignature(old) !== old.importSig);
-    planned.push({ id, doc, old, edited, candidates: Array.isArray(rkey) ? rkey : null });
+    planned.push({ id, doc, old, edited, tkeys, candidates: Array.isArray(rkey) ? rkey : null });
   }
   // قاعات البدائل: الأولى الشاغرة في بيانات النظام الحالية (مع تفضيل قاعتها الحالية)، فلا تتعارض مع جداول الكليات الأخرى المحدّثة
   const occ = sessions.filter((s) => (s.term || '') === term && !datasetIds.has(s.id) && !removable.has(s.id) && s.roomId);
@@ -343,14 +362,20 @@ export function universityImportPlan(data, uid, { replace = false } = {}) {
     if (rid) occ.push(p.doc);
     else report.noRoom.push({ day, start, end });
   }
-  for (const { id, doc, old, edited } of planned) {
+  for (const { id, doc, old, edited, tkeys } of planned) {
     doc.importSig = importSignature(doc);
     if (old) {
       // لم تتغير البيانات، أو عدّلها المستخدم (وقت/قاعة/أستاذ) فتبقى تعديلاته
       if (old.importSig === doc.importSig || edited) continue;
       report.updated.sessions++;
     } else report.created.sessions++;
+    for (const k of tkeys) useTeacher(k);
     ops.push({ op: 'set', col: 'sessions', id, data: doc });
+  }
+  for (const { id, k, key } of subjTeacherLater) {
+    if (!pendingTeacher[key].done) continue;
+    ops.push({ op: 'update', col: 'subjects', id, data: { [k]: teacherId[key] } });
+    if (!patchedSubj.has(id)) { report.updated.subjects++; patchedSubj.add(id); }
   }
   // الجدول القديم المستبدل: حذف محاضراته المستوردة، وإبقاء ما عدّله المستخدم منها مع ذكره في التقرير
   const label = (s) => {

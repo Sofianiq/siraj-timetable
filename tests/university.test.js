@@ -486,3 +486,82 @@ test('v11: Dentistry — stages 2–3 exactly as the college sent them, stage 1 
   assert.equal(p2.report.noRoom.length, 1);
   assert.equal(a2.sessions.find((s) => s.id === t1.id).roomId, null);
 });
+
+test('v14: Radiology stage 1 — theory unchanged, every practical for subgroups A and B with its teacher and lab; no clash, no gaps', () => {
+  const data = base();
+  // القسم ومرحلته الأولى كما في النظام: جدول سابق فيه عملي المجموعة A فقط
+  data.departments.push({ id: 'rad', name: 'قسم تقنيات الأشعة والسونار', collegeId: 'hmt' });
+  data.stages.push({ id: 'rads1', deptId: 'rad', level: 1, name: 'المرحلة الأولى' });
+  data.groups.push({ id: 'radg1', deptId: 'rad', stageId: 'rads1', shift: 'morning', name: 'صباحي', students: 25, subgroups: ['A', 'B'] });
+  for (const n of ['مختبر الفسلجة 1', 'مختبر الكيمياء 1', 'مختبر البايولوجي 1', 'مختبر الفيزياء 1']) data.rooms.push({ id: n, name: n, type: 'lab', collegeId: 'hmt' });
+  const staff = ['أ.د عاصف حسن عبد الرزاق', 'عبد الرحمن عيدان', 'ا.د جاسم حمادي', 'د. احمد شاكر', 'د. منى ماهر', 'م.م سراب محمد', 'م.م وفاء غسان',
+    'م.م أفنان أياد', 'م.م سفيان محمد', 'ايه مجيد', 'م.م خديجة ابراهيم'];
+  staff.forEach((name, i) => data.teachers.push({ id: `rt${i}`, name, deptId: i % 2 ? 'an' : 'rad' }));
+  data.subjects.push({ id: 'radComp', deptId: 'rad', stageLevel: 1, semester: 1, name: 'مبادئ الحاسوب', theoryHours: 1, practicalHours: 2 });
+  data.sessions.push({ id: 'oldA', term: '2026-2027/1', deptId: 'rad', kind: 'practical', groupIds: ['radg1'], subgroups: ['A'], day: 1, start: 510, end: 630, source: 'manual' });
+  const { ops, report } = universityImportPlan(data, ids());
+  const after = apply(data, ops);
+  assert.ok(!after.sessions.some((s) => s.id === 'oldA'));
+  assert.ok(report.replacedTimetables >= 1);
+  // الأساتذة والمادة الموجودة تُربط ولا تتكرر، والمجموعتان كما هما
+  assert.ok(!ops.some((o) => o.col === 'teachers' && o.op === 'set' && staff.some((n) => normPerson(n) === normPerson(o.data.name))));
+  assert.equal(after.subjects.filter((s) => s.deptId === 'rad' && s.name === 'مبادئ الحاسوب').length, 1);
+  assert.ok(after.subjects.find((s) => s.id === 'radComp').practicalInHall, 'عملي الحاسوب في القاعة SE013');
+  assert.deepEqual(after.groups.find((g) => g.id === 'radg1').subgroups, ['A', 'B']);
+  const rad = after.sessions.filter((s) => s.groupIds.includes('radg1'));
+  const room = (id) => after.rooms.find((r) => r.id === id);
+  const subj = (s) => after.subjects.find((x) => x.id === s.subjectId);
+  assert.equal(rad.length, 22);
+  // النظري للمرحلة كاملة في SE013 كما هو (13 ساعة)
+  const th = rad.filter((s) => s.kind === 'theory');
+  assert.equal(th.length, 8);
+  assert.ok(th.every((s) => s.subgroups.length === 0 && room(s.roomId).name === 'SE013'));
+  assert.equal(th.reduce((n, s) => n + (s.end - s.start), 0), 13 * 60);
+  // كل مادة عملية لكل مجموعة بساعاتها كاملة، بأستاذ واحد ومختبر واحد للمادة
+  const pr = rad.filter((s) => s.kind === 'practical');
+  assert.ok(pr.every((s) => s.subgroups.length === 1));
+  for (const g of ['A', 'B']) {
+    const hours = {};
+    for (const s of pr.filter((x) => x.subgroups[0] === g)) hours[subj(s).name] = (hours[subj(s).name] || 0) + (s.end - s.start) / 60;
+    assert.deepEqual(hours, { 'علم الفسلجة العام': 3, 'الكيمياء العامة': 2, 'مبادئ الحاسوب': 2, البايولوجي: 2, 'الفيزياء العامة': 2, 'تشريح الهيكل العظمي': 2 }, g);
+    // يوم المجموعة: بلا تداخل ولا فراغات، من 8:30 إلى 2:30
+    for (let d = 0; d < 5; d++) {
+      const xs = rad.filter((s) => s.day === d && (s.subgroups.length === 0 || s.subgroups[0] === g)).sort((a, b) => a.start - b.start);
+      for (let i = 1; i < xs.length; i++) assert.equal(xs[i].start, xs[i - 1].end, `${g} يوم ${d}`);
+      assert.ok(xs.every((s) => s.start >= 510 && s.end <= 870));
+    }
+  }
+  for (const id of new Set(pr.map((s) => s.subjectId))) {
+    const xs = pr.filter((s) => s.subjectId === id);
+    assert.equal(new Set(xs.map((s) => s.teacherId)).size, 1, subj(xs[0]).name);
+    assert.equal(new Set(xs.map((s) => s.roomId)).size, 1, subj(xs[0]).name);
+  }
+  // أوقات المجموعة A كما وضعها القسم (مثال: الفيزياء الأحد 8:30، والأحياء الأربعاء 8:30)
+  assert.ok(pr.some((s) => s.subgroups[0] === 'A' && subj(s).name === 'الفيزياء العامة' && s.day === 1 && s.start === 510));
+  assert.ok(pr.some((s) => s.subgroups[0] === 'A' && subj(s).name === 'البايولوجي' && s.day === 4 && s.start === 510));
+  const ctx = buildCtx({ ...after, settings: after.settings[0] });
+  const res = checkAll(after.sessions.filter((s) => s.term === '2026-2027/1'), ctx);
+  for (const s of rad) for (const i of res.get(s.id) || []) assert.ok(!['teacher', 'room', 'group', 'roomType', 'roomOwner'].includes(i.type), `${subj(s).name}: ${i.type} ${i.message}`);
+  assert.equal(universityImportPlan(after, ids()).ops.length, 0);
+});
+
+test('re-import keeps what the user changed later: a hall moved to another college, a deleted teacher stays deleted', () => {
+  const data = base();
+  const first = apply(data, universityImportPlan(data, ids()).ops);
+  const se010 = first.rooms.find((r) => r.code === 'SE010');
+  const ayman = first.teachers.find((t) => normPerson(t.name) === normPerson('أيمن جمعة'));
+  assert.ok(se010 && ayman);
+  // المستخدم ينقل SE010 إلى طب الأسنان، ويحذف أستاذاً (فيُزال من محاضراته كما يفعل النظام)
+  const edited = {
+    ...first,
+    rooms: first.rooms.map((r) => (r.id === se010.id ? { ...r, collegeId: 'dn' } : r)),
+    teachers: first.teachers.filter((t) => t.id !== ayman.id),
+    sessions: first.sessions.map((s) => (teachersOf(s).includes(ayman.id)
+      ? { ...s, teacherId: s.teacherId === ayman.id ? null : s.teacherId, coTeacherIds: (s.coTeacherIds || []).filter((x) => x !== ayman.id) } : s)),
+  };
+  const { ops, report } = universityImportPlan(edited, ids());
+  assert.equal(ops.length, 0, JSON.stringify(ops.slice(0, 3)));
+  assert.equal(report.created.teachers, 0);
+  // قاعة تُرمَّز أول مرة تأخذ كليتها حسب الترميز
+  assert.equal(first.rooms.find((r) => r.name === 'SE201').collegeId, 'en');
+});
