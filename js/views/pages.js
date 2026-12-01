@@ -44,7 +44,7 @@ export function renderDashboard(container) {
   const page = el(`<div class="page">
     <div class="page-head"><h2>لوحة التحكم</h2>${cur ? `<span class="term-badge">🏛 ${esc(collegeName(cur))}</span>` : ''}<span class="term-badge">${esc(termLabel())}</span></div>
     ${universityImportPending() ? `<div class="banner info uimp-banner"><span>🏛 ${universityImportIsUpdate()
-      ? '<b>تحديث بيانات الجامعة جاهز:</b> قسم الأشعة والسونار — عملي المرحلة الأولى للمجموعتين A وB (النظري كما هو)، بلا تعارض بين الأساتذة أو المختبرات مع أي قسم أو كلية.'
+      ? '<b>تحديث بيانات الجامعة جاهز:</b> قسم الأشعة والسونار — جدول جديد للمرحلة الأولى حسب المنهج (النظري للمرحلة كاملة، والعملي للمجموعتين A وB)، بلا تعارض بين الأساتذة أو القاعات أو المختبرات مع أي قسم أو كلية.'
       : '<b>جداول كليات الجامعة جاهزة للاستيراد:</b> الكلية التقنية الهندسية (ومنها النفط والغاز والأجهزة الطبية)، والإدارة والاقتصاد، والصيدلة، وطب الأسنان، والقانون والعلوم السياسية، والعلوم — بموادها وكادرها وقاعاتها المرمّزة ومحاضرات كل قسم ومرحلة.'}</span>
       <button class="btn btn-primary btn-sm" id="uimp">معاينة و${universityImportIsUpdate() ? 'تحديث' : 'استيراد'}</button></div>` : ''}
     ${isAdmin() && (daysSinceBackup === null || daysSinceBackup > 7) ? `<div class="banner warn">💾 ${daysSinceBackup === null ? 'لم تُؤخذ نسخة احتياطية بعد.' : `آخر نسخة احتياطية قبل ${daysSinceBackup} يوم.`} <a href="#/settings">خذ نسخة الآن</a></div>` : ''}

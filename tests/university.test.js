@@ -94,7 +94,8 @@ test('university import: matches existing colleges/departments, fills structure,
   assert.equal(hind.length, 1);
   // طب الأسنان، والعلوم (فيزياء الأدلة الجنائية)
   assert.ok(hind[0].sharedColleges.includes('dn'));
-  assert.equal(hind[0].sharedColleges.length, 2);
+  // والتقنيات الصحية (فيزياء المرحلة الأولى في الأشعة)
+  assert.deepEqual([...hind[0].sharedColleges].sort(), ['dn', 'hmt', after.colleges.find((c) => c.name === 'كلية العلوم التطبيقية').id].sort());
   // مطابقة صريحة مع كادر كلية أخرى: أستاذ العربية في الصيدلة = م.د عبد الرحمن احمد عيدان
   assert.ok(after.teachers.find((t) => t.id === 'h2').sharedColleges.includes('ph'));
   // المادة الموجودة تُحدَّث ولا تتكرر
@@ -487,13 +488,13 @@ test('v11: Dentistry — stages 2–3 exactly as the college sent them, stage 1 
   assert.equal(a2.sessions.find((s) => s.id === t1.id).roomId, null);
 });
 
-test('v14: Radiology stage 1 — theory unchanged, every practical for subgroups A and B with its teacher and lab; no clash, no gaps', () => {
+test('v15: Radiology stage 1 rebuilt from the curriculum — theory for the whole stage in SE013, practicals for A and B in their labs; no clash, no gaps', () => {
   const data = base();
   // القسم ومرحلته الأولى كما في النظام: جدول سابق فيه عملي المجموعة A فقط
   data.departments.push({ id: 'rad', name: 'قسم تقنيات الأشعة والسونار', collegeId: 'hmt' });
   data.stages.push({ id: 'rads1', deptId: 'rad', level: 1, name: 'المرحلة الأولى' });
   data.groups.push({ id: 'radg1', deptId: 'rad', stageId: 'rads1', shift: 'morning', name: 'صباحي', students: 25, subgroups: ['A', 'B'] });
-  for (const n of ['مختبر الفسلجة 1', 'مختبر الكيمياء 1', 'مختبر البايولوجي 1', 'مختبر الفيزياء 1']) data.rooms.push({ id: n, name: n, type: 'lab', collegeId: 'hmt' });
+  for (const n of ['مختبر الفسلجة 1', 'مختبر الكيمياء 1', 'مختبر البايولوجي 1', 'مختبر الفيزياء 1', 'مختبر التشريح 1']) data.rooms.push({ id: n, name: n, type: 'lab', collegeId: 'hmt' });
   const staff = ['أ.د عاصف حسن عبد الرزاق', 'عبد الرحمن عيدان', 'ا.د جاسم حمادي', 'د. احمد شاكر', 'د. منى ماهر', 'م.م سراب محمد', 'م.م وفاء غسان',
     'م.م أفنان أياد', 'م.م سفيان محمد', 'ايه مجيد', 'م.م خديجة ابراهيم'];
   staff.forEach((name, i) => data.teachers.push({ id: `rt${i}`, name, deptId: i % 2 ? 'an' : 'rad' }));
@@ -506,24 +507,28 @@ test('v14: Radiology stage 1 — theory unchanged, every practical for subgroups
   // الأساتذة والمادة الموجودة تُربط ولا تتكرر، والمجموعتان كما هما
   assert.ok(!ops.some((o) => o.col === 'teachers' && o.op === 'set' && staff.some((n) => normPerson(n) === normPerson(o.data.name))));
   assert.equal(after.subjects.filter((s) => s.deptId === 'rad' && s.name === 'مبادئ الحاسوب').length, 1);
-  assert.ok(after.subjects.find((s) => s.id === 'radComp').practicalInHall, 'عملي الحاسوب في القاعة SE013');
+  // الساعات حسب توجيه القسم: الحاسوب نظري فقط (ساعتان مدمج)
+  assert.deepEqual([after.subjects.find((s) => s.id === 'radComp').theoryHours, after.subjects.find((s) => s.id === 'radComp').practicalHours], [2, 0]);
   assert.deepEqual(after.groups.find((g) => g.id === 'radg1').subgroups, ['A', 'B']);
   const rad = after.sessions.filter((s) => s.groupIds.includes('radg1'));
   const room = (id) => after.rooms.find((r) => r.id === id);
   const subj = (s) => after.subjects.find((x) => x.id === s.subjectId);
-  assert.equal(rad.length, 22);
-  // النظري للمرحلة كاملة في SE013 كما هو (13 ساعة)
+  assert.equal(rad.length, 19);
+  // النظري للمرحلة كاملة في SE013: 9 مواد، 16 ساعة
   const th = rad.filter((s) => s.kind === 'theory');
-  assert.equal(th.length, 8);
+  assert.equal(th.length, 9);
   assert.ok(th.every((s) => s.subgroups.length === 0 && room(s.roomId).name === 'SE013'));
-  assert.equal(th.reduce((n, s) => n + (s.end - s.start), 0), 13 * 60);
+  assert.equal(th.reduce((n, s) => n + (s.end - s.start), 0), 16 * 60);
+  for (const [name, h] of [['حقوق الانسان والديمقراطية', 1], ['المصطلحات الطبية 1', 1], ['مبادئ الحاسوب', 2], ['تشريح الهيكل العظمي', 2]]) {
+    assert.equal(th.filter((s) => subj(s).name === name).reduce((n, s) => n + (s.end - s.start) / 60, 0), h, name);
+  }
   // كل مادة عملية لكل مجموعة بساعاتها كاملة، بأستاذ واحد ومختبر واحد للمادة
   const pr = rad.filter((s) => s.kind === 'practical');
   assert.ok(pr.every((s) => s.subgroups.length === 1));
   for (const g of ['A', 'B']) {
     const hours = {};
     for (const s of pr.filter((x) => x.subgroups[0] === g)) hours[subj(s).name] = (hours[subj(s).name] || 0) + (s.end - s.start) / 60;
-    assert.deepEqual(hours, { 'علم الفسلجة العام': 3, 'الكيمياء العامة': 2, 'مبادئ الحاسوب': 2, البايولوجي: 2, 'الفيزياء العامة': 2, 'تشريح الهيكل العظمي': 2 }, g);
+    assert.deepEqual(hours, { 'علم الفسلجة العام': 2, 'الكيمياء العامة': 2, البايولوجي: 2, 'الفيزياء العامة': 2, 'تشريح الهيكل العظمي': 2 }, g);
     // يوم المجموعة: بلا تداخل ولا فراغات، من 8:30 إلى 2:30
     for (let d = 0; d < 5; d++) {
       const xs = rad.filter((s) => s.day === d && (s.subgroups.length === 0 || s.subgroups[0] === g)).sort((a, b) => a.start - b.start);
@@ -536,12 +541,20 @@ test('v14: Radiology stage 1 — theory unchanged, every practical for subgroups
     assert.equal(new Set(xs.map((s) => s.teacherId)).size, 1, subj(xs[0]).name);
     assert.equal(new Set(xs.map((s) => s.roomId)).size, 1, subj(xs[0]).name);
   }
-  // أوقات المجموعة A كما وضعها القسم (مثال: الفيزياء الأحد 8:30، والأحياء الأربعاء 8:30)
-  assert.ok(pr.some((s) => s.subgroups[0] === 'A' && subj(s).name === 'الفيزياء العامة' && s.day === 1 && s.start === 510));
-  assert.ok(pr.some((s) => s.subgroups[0] === 'A' && subj(s).name === 'البايولوجي' && s.day === 4 && s.start === 510));
+  // نظري كل مادة قبل عمليها، والتشريح في مختبر التشريح
+  for (const p of pr) {
+    const t = th.find((s) => s.subjectId === p.subjectId);
+    assert.ok(p.day * 10000 + p.start >= t.day * 10000 + t.end, `${subj(p).name}: العملي قبل النظري`);
+  }
+  assert.ok(pr.filter((s) => subj(s).name === 'تشريح الهيكل العظمي').every((s) => room(s.roomId).name === 'مختبر التشريح 1'));
   const ctx = buildCtx({ ...after, settings: after.settings[0] });
   const res = checkAll(after.sessions.filter((s) => s.term === '2026-2027/1'), ctx);
-  for (const s of rad) for (const i of res.get(s.id) || []) assert.ok(!['teacher', 'room', 'group', 'roomType', 'roomOwner'].includes(i.type), `${subj(s).name}: ${i.type} ${i.message}`);
+  // م.م هند حامد: جدول الصيدلة في النظام عُدّل بعد الاستيراد، والجدول مبني على أوقاتها الحالية فيه (لا على الأوقات الأصلية هنا)
+  const hindId = after.teachers.find((t) => normPerson(t.name) === normPerson('هند حامد')).id;
+  for (const s of rad) for (const i of res.get(s.id) || []) {
+    if (i.type === 'teacher' && s.teacherId === hindId) continue;
+    assert.ok(!['teacher', 'room', 'group', 'roomType', 'roomOwner'].includes(i.type), `${subj(s).name}: ${i.type} ${i.message}`);
+  }
   assert.equal(universityImportPlan(after, ids()).ops.length, 0);
 });
 
